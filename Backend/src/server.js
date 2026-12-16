@@ -10,6 +10,7 @@ import {
 } from './cdpBridge.js';
 import {
   clearGroupSessionData,
+  findInstalledBrowserExecutable,
   getContainerStatus,
   launchIsolatedContainer,
 } from './containers.js';
@@ -45,7 +46,7 @@ const app = express();
 app.disable('x-powered-by');
 app.use(
   cors({
-    origin: ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:3001'],
+    origin: true,
     credentials: true,
   })
 );
@@ -123,19 +124,29 @@ function requireAppAuth(req, res, next) {
   return next();
 }
 
+function isLiveContainersSupported() {
+  return Boolean(!process.env.VERCEL && findInstalledBrowserExecutable());
+}
+
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', service: 'Multiple Logins Backend', timestamp: Date.now() });
+  res.json({
+    status: 'ok',
+    service: 'Multiple Logins Backend',
+    liveContainersSupported: isLiveContainersSupported(),
+    timestamp: Date.now(),
+  });
 });
 
 // ========================
 // App Login Gate Authentication
 // ========================
 app.get('/api/auth/status', (req, res) => {
+  const liveContainersSupported = isLiveContainersSupported();
   const claims = verifyAppRequest(req);
   if (!claims) {
-    return res.json({ authenticated: false, user: null });
+    return res.json({ authenticated: false, user: null, liveContainersSupported });
   }
-  return res.json({ authenticated: true, user: { username: claims.username } });
+  return res.json({ authenticated: true, user: { username: claims.username }, liveContainersSupported });
 });
 
 app.post('/api/auth/login', authLimiter, async (req, res) => {
@@ -864,13 +875,18 @@ server.on('upgrade', async (req, socket, head) => {
   }
 });
 
-const shutdown = async () => {
-  await stopAllContainers();
-  process.exit(0);
-};
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+if (!process.env.VERCEL) {
+  const shutdown = async () => {
+    await stopAllContainers();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 
-server.listen(PORT, () => {
-  console.log(`Multiple Logins Backend running safely on http://localhost:${PORT}`);
-});
+  server.listen(PORT, () => {
+    console.log(`Multiple Logins Backend running safely on http://localhost:${PORT}`);
+  });
+}
+
+export { app };
+export default app;

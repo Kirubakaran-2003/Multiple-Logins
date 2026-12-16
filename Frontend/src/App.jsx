@@ -100,6 +100,7 @@ export default function App() {
   const [splashDone, setSplashDone] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [appUser, setAppUser] = useState(null);
+  const [liveContainersSupported, setLiveContainersSupported] = useState(false);
 
   const [profiles, setProfiles] = useState([]);
   const [activeProfileId, setActiveProfileId] = useState(getStoredProfileId());
@@ -244,6 +245,7 @@ export default function App() {
     browserApi
       .getAuthStatus()
       .then((res) => {
+        setLiveContainersSupported(Boolean(res?.liveContainersSupported));
         if (res?.authenticated && res.user) {
           setAppUser(res.user);
         } else {
@@ -293,6 +295,7 @@ export default function App() {
       const targetGroupId = existingTab?.groupId || null;
 
       if (
+        liveContainersSupported &&
         existingTab &&
         shouldUseLiveSession(existingTab.url, targetGroupId) &&
         shouldUseLiveSession(nextUrl, targetGroupId)
@@ -358,7 +361,7 @@ export default function App() {
           .catch(() => {});
       }
     },
-    [activeTab?.id, activeProfileId, currentTabs, isIncognito, setCurrentTabs]
+    [activeTab?.id, activeProfileId, currentTabs, isIncognito, liveContainersSupported, setCurrentTabs]
   );
 
   const openNewTab = useCallback(
@@ -426,7 +429,7 @@ export default function App() {
 
   const goBack = useCallback(() => {
     if (!activeTab) return;
-    if (shouldUseLiveSession(activeTab.url, activeTab.groupId)) {
+    if (liveContainersSupported && shouldUseLiveSession(activeTab.url, activeTab.groupId)) {
       const prevUrl = activeTab.historyStack[activeTab.historyIndex - 1];
       if (!prevUrl || shouldUseLiveSession(prevUrl, activeTab.groupId)) {
         liveRefs.current.get(activeTab.id)?.back();
@@ -450,11 +453,11 @@ export default function App() {
           : t
       )
     );
-  }, [activeTab, setCurrentTabs]);
+  }, [activeTab, liveContainersSupported, setCurrentTabs]);
 
   const goForward = useCallback(() => {
     if (!activeTab) return;
-    if (shouldUseLiveSession(activeTab.url, activeTab.groupId)) {
+    if (liveContainersSupported && shouldUseLiveSession(activeTab.url, activeTab.groupId)) {
       const nextUrl = activeTab.historyStack[activeTab.historyIndex + 1];
       if (!nextUrl || shouldUseLiveSession(nextUrl, activeTab.groupId)) {
         liveRefs.current.get(activeTab.id)?.forward();
@@ -482,7 +485,7 @@ export default function App() {
 
   const reloadTab = useCallback(() => {
     if (!activeTab) return;
-    if (shouldUseLiveSession(activeTab.url, activeTab.groupId)) {
+    if (liveContainersSupported && shouldUseLiveSession(activeTab.url, activeTab.groupId)) {
       liveRefs.current.get(activeTab.id)?.reload();
       return;
     }
@@ -497,7 +500,7 @@ export default function App() {
           : t
       )
     );
-  }, [activeTab, setCurrentTabs]);
+  }, [activeTab, liveContainersSupported, setCurrentTabs]);
 
   // Listen to postMessage events from sandboxed proxied web pages
   useEffect(() => {
@@ -990,7 +993,7 @@ export default function App() {
       );
     }
 
-    if (shouldUseLiveSession(tab.url, tab.groupId)) {
+    if (liveContainersSupported && shouldUseLiveSession(tab.url, tab.groupId)) {
       const containerKey = isIncognito
         ? `incognito-${tab.id}`
         : tab.groupId || `profile-${activeProfileId}`;
@@ -1025,6 +1028,49 @@ export default function App() {
             );
           }}
         />
+      );
+    }
+
+    if (!liveContainersSupported && isWhatsAppUrl(tab.url)) {
+      return (
+        <div className="internal-page">
+          <div className="container-hero">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
+              <div
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: 14,
+                  background: 'rgba(24, 128, 56, 0.14)',
+                  color: '#188038',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <MessageCircle size={26} />
+              </div>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 20 }}>WhatsApp Web</h2>
+                <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                  Cloud Serverless Mode
+                </div>
+              </div>
+            </div>
+            <p style={{ fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.6, marginBottom: 18 }}>
+              WhatsApp Web blocks cloud iframe embedding and requires an isolated local browser
+              container for simultaneous multi-number logins. Run Multiple Logins locally for full
+              in-tab WhatsApp multi-login streaming, or open WhatsApp Web directly in a new tab:
+            </p>
+            <button
+              type="button"
+              className="pill-btn primary"
+              onClick={() => window.open(tab.url, '_blank', 'noopener,noreferrer')}
+            >
+              <ExternalLink size={15} /> Open WhatsApp Web
+            </button>
+          </div>
+        </div>
       );
     }
 

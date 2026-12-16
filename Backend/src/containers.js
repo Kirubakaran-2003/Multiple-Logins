@@ -1,12 +1,15 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateExternalUrl } from './security.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CONTAINERS_ROOT = path.resolve(__dirname, '..', 'data', 'containers');
+const CONTAINERS_ROOT = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'multiple-logins-data', 'containers')
+  : path.resolve(__dirname, '..', 'data', 'containers');
 
 function sanitizeGroupId(groupId) {
   const safe = String(groupId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
