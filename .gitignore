@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+Frontend/node_modules/
+Backend/node_modules/
+
+# Build outputs
+dist/
+Frontend/dist/
+
+# Runtime browser data, containers, and secrets
+Backend/data/
+*.tmp
+
+# Environment & logs
+.env
+.env.*
+*.log
+npm-debug.log*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
