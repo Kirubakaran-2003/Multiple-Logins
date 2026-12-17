@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "npm --prefix Frontend run build",
-    "vercel-build": "npm --prefix Frontend install && npm --prefix Frontend run build"
+    "build": "npm --prefix Frontend run build && node -e \"import('node:fs').then(fs=>{fs.rmSync('dist',{recursive:true,force:true});fs.cpSync('Frontend/dist','dist',{recursive:true});})\"",
+    "vercel-build": "npm --prefix Frontend install && npm run build"
   },
   "dependencies": {
     "cheerio": "^1.0.0",
