@@ -2,6 +2,30 @@ const TOKEN_STORAGE_KEY = 'ml_profile_tokens';
 const ACTIVE_PROFILE_KEY = 'ml_active_profile';
 const APP_TOKEN_KEY = 'ml_app_token';
 
+const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const rawWsUrl = (import.meta.env.VITE_WS_URL || '').trim().replace(/\/+$/, '');
+
+export const API_BASE_URL = rawApiUrl;
+
+export function getWsBaseUrl() {
+  if (rawWsUrl) return rawWsUrl;
+  if (API_BASE_URL) {
+    if (API_BASE_URL.startsWith('https://')) {
+      return `wss://${API_BASE_URL.slice('https://'.length)}`;
+    }
+    if (API_BASE_URL.startsWith('http://')) {
+      return `ws://${API_BASE_URL.slice('http://'.length)}`;
+    }
+    return API_BASE_URL;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}`;
+}
+
+export function apiUrl(path) {
+  return `${API_BASE_URL}${path}`;
+}
+
 export function saveAppToken(token) {
   if (token) {
     sessionStorage.setItem(APP_TOKEN_KEY, token);
@@ -56,7 +80,7 @@ async function apiRequest(path, options = {}) {
     ...(options.headers || {}),
   };
 
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     ...options,
     credentials: 'include',
     headers,
@@ -210,7 +234,7 @@ export function getProxyUrl(targetUrl, { profileId = 'default', groupId = '', sa
   if (groupId) params.set('groupId', groupId);
   if (safeReader) params.set('safeReader', '1');
   if (appToken) params.set('appToken', appToken);
-  return `/api/proxy?${params.toString()}`;
+  return apiUrl(`/api/proxy?${params.toString()}`);
 }
 
 export function getDownloadUrl(targetUrl, profileId = 'default') {
@@ -222,5 +246,5 @@ export function getDownloadUrl(targetUrl, profileId = 'default') {
   });
   if (token) params.set('token', token);
   if (appToken) params.set('appToken', appToken);
-  return `/api/download?${params.toString()}`;
+  return apiUrl(`/api/download?${params.toString()}`);
 }

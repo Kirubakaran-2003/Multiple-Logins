@@ -5,7 +5,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { getAppToken, getProfileToken } from '../api';
+import { getAppToken, getProfileToken, getWsBaseUrl } from '../api';
 
 const SPECIAL_KEY_MAP = {
   Backspace: { key: 'Backspace', code: 'Backspace', keyCode: 8 },
@@ -78,7 +78,6 @@ export const LiveBrowserViewport = forwardRef(function LiveBrowserViewport(
 
     const connect = () => {
       if (cancelled) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const token = getProfileToken(profileId);
       const appToken = getAppToken();
       const rect = wrapRef.current?.getBoundingClientRect();
@@ -95,7 +94,7 @@ export const LiveBrowserViewport = forwardRef(function LiveBrowserViewport(
       if (token) params.set('token', token);
       if (appToken) params.set('appToken', appToken);
 
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws/live?${params.toString()}`);
+      const ws = new WebSocket(`${getWsBaseUrl()}/ws/live?${params.toString()}`);
       activeWs = ws;
       wsRef.current = ws;
       let opened = false;

@@ -7,9 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { validateExternalUrl } from './security.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CONTAINERS_ROOT = process.env.VERCEL
-  ? path.join(os.tmpdir(), 'multiple-logins-data', 'containers')
-  : path.resolve(__dirname, '..', 'data', 'containers');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : process.env.VERCEL
+    ? path.join(os.tmpdir(), 'multiple-logins-data')
+    : path.resolve(__dirname, '..', 'data');
+const CONTAINERS_ROOT = path.join(DATA_DIR, 'containers');
 
 function sanitizeGroupId(groupId) {
   const safe = String(groupId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
@@ -28,17 +31,56 @@ function getBrowserProfileDir(groupId) {
   return path.join(getGroupSessionDir(groupId), 'browser-profile');
 }
 
+let cachedBrowserExe;
+
 export function findInstalledBrowserExecutable() {
-  const candidates = [
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-  ];
-  for (const exe of candidates) {
-    if (fs.existsSync(exe)) return exe;
+  if (cachedBrowserExe !== undefined) return cachedBrowserExe;
+
+  const envCandidates = [
+    process.env.CHROME_PATH,
+    process.env.CHROMIUM_EXECUTABLE_PATH,
+    process.env.PUPPETEER_EXECUTABLE_PATH,
+  ].filter(Boolean);
+
+  const platformCandidates =
+    process.platform === 'win32'
+      ? [
+          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+        ]
+      : process.platform === 'darwin'
+        ? [
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+            '/Applications/Chromium.app/Contents/MacOS/Chromium',
+            '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+          ]
+        : [
+            '/usr/bin/chromium',
+            '/usr/bin/chromium-browser',
+            '/usr/bin/google-chrome',
+            '/usr/bin/google-chrome-stable',
+            '/snap/bin/chromium',
+          ];
+
+  for (const exe of [...envCandidates, ...platformCandidates]) {
+    try {
+      if (fs.existsSync(exe)) {
+        cachedBrowserExe = exe;
+        return exe;
+      }
+    } catch {
+      // Ignore permission/stat errors
+    }
   }
+
+  cachedBrowserExe = null;
   return null;
+}
+
+export function getContainersRoot() {
+  return CONTAINERS_ROOT;
 }
 
 export async function getContainerStatus(groupId) {
@@ -84,20 +126,21 @@ export async function launchIsolatedContainer({ groupId, url }) {
   const profileDir = getBrowserProfileDir(groupId);
   await fsp.mkdir(profileDir, { recursive: true });
 
-  const child = spawn(
-    exe,
-    [
-      `--user-data-dir=${profileDir}`,
-      `--app=${parsed.toString()}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-    ],
-    {
-      detached: true,
-      stdio: 'ignore',
-      shell: false,
-    }
-  );
+  const launchArgs = [
+    `--user-data-dir=${profileDir}`,
+    `--app=${parsed.toString()}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+  ];
+  if (process.platform === 'linux') {
+    launchArgs.push('--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage');
+  }
+
+  const child = spawn(exe, launchArgs, {
+    detached: true,
+    stdio: 'ignore',
+    shell: false,
+  });
   child.unref();
 
   return {

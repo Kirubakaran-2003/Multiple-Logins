@@ -7,9 +7,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = process.env.VERCEL
-  ? path.join(os.tmpdir(), 'multiple-logins-data')
-  : path.resolve(__dirname, '..', 'data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : process.env.VERCEL
+    ? path.join(os.tmpdir(), 'multiple-logins-data')
+    : path.resolve(__dirname, '..', 'data');
 const SECRET_FILE = path.join(DATA_DIR, '.auth_secret');
 
 function getOrCreateSecret() {

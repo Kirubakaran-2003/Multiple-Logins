@@ -41,12 +41,24 @@ import {
 } from './store.js';
 
 const PORT = Number(process.env.PORT || 3001);
+const HOST = process.env.HOST || '0.0.0.0';
 const app = express();
 
+const allowedOrigins = String(process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 app.use(
   cors({
-    origin: true,
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
     credentials: true,
   })
 );
@@ -128,6 +140,28 @@ function isLiveContainersSupported() {
   return Boolean(!process.env.VERCEL && findInstalledBrowserExecutable());
 }
 
+function buildSessionCookieHeader(req, token, maxAgeSeconds) {
+  const isCrossSiteHttps =
+    process.env.NODE_ENV === 'production' ||
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').includes('https');
+  const attrs = ['HttpOnly', 'Path=/', `Max-Age=${maxAgeSeconds}`];
+  if (isCrossSiteHttps) {
+    attrs.push('SameSite=None', 'Secure');
+  } else {
+    attrs.push('SameSite=Lax');
+  }
+  return `ml_app_session=${encodeURIComponent(token)}; ${attrs.join('; ')}`;
+}
+
+app.get('/', (req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'Multiple Logins Backend',
+    liveContainersSupported: isLiveContainersSupported(),
+  });
+});
+
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
@@ -163,10 +197,7 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
   }
 
   const token = signSessionToken({ scope: 'app', username: user.username });
-  res.setHeader(
-    'Set-Cookie',
-    `ml_app_session=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}`
-  );
+  res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, 60 * 60 * 24 * 7));
   return res.json({
     authenticated: true,
     token,
@@ -175,7 +206,7 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  res.setHeader('Set-Cookie', 'ml_app_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0');
+  res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', 0));
   res.json({ authenticated: false });
 });
 
@@ -883,8 +914,8 @@ if (!process.env.VERCEL) {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  server.listen(PORT, () => {
-    console.log(`Multiple Logins Backend running safely on http://localhost:${PORT}`);
+  server.listen(PORT, HOST, () => {
+    console.log(`Multiple Logins Backend running safely on http://${HOST}:${PORT}`);
   });
 }
 

@@ -29,7 +29,7 @@ function getFreePort() {
   });
 }
 
-async function waitForCdpReady(port, timeoutMs = 10_000) {
+async function waitForCdpReady(port, timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
@@ -38,9 +38,18 @@ async function waitForCdpReady(port, timeoutMs = 10_000) {
     } catch {
       // Retry until ready
     }
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 150));
   }
   throw new Error('Timed out waiting for isolated browser session to start.');
+}
+
+async function clearStaleProfileLocks(profileDir) {
+  // After abrupt container restarts (e.g. Render redeploy), stale Chromium locks
+  // can point to the old container hostname/PID and block reopening the profile.
+  const lockFiles = ['SingletonLock', 'SingletonSocket', 'SingletonCookie'];
+  await Promise.all(
+    lockFiles.map((name) => fsp.rm(path.join(profileDir, name), { force: true }).catch(() => {}))
+  );
 }
 
 async function getOrStartContainer(rawKey) {
@@ -58,11 +67,12 @@ async function getOrStartContainer(rawKey) {
 
   const exe = findInstalledBrowserExecutable();
   if (!exe) {
-    throw new Error('Google Chrome or Microsoft Edge is required on this PC for live isolated tabs.');
+    throw new Error('Chromium, Google Chrome, or Microsoft Edge is required for live isolated tabs.');
   }
 
   const profileDir = path.join(getGroupSessionDir(key), 'browser-profile');
   await fsp.mkdir(profileDir, { recursive: true });
+  await clearStaleProfileLocks(profileDir);
 
   const entry = {
     key,
@@ -77,34 +87,49 @@ async function getOrStartContainer(rawKey) {
     const port = await getFreePort();
     entry.port = port;
 
-    const proc = spawn(
-      exe,
-      [
-        '--headless=new',
-        `--remote-debugging-port=${port}`,
-        `--user-data-dir=${profileDir}`,
-        `--user-agent=${STANDARD_CHROME_UA}`,
-        '--window-size=1280,800',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-blink-features=AutomationControlled',
-        '--mute-audio',
-        'about:blank',
-      ],
-      {
-        stdio: 'ignore',
-        shell: false,
-      }
-    );
+    const browserArgs = [
+      '--headless=new',
+      `--remote-debugging-port=${port}`,
+      '--remote-debugging-address=127.0.0.1',
+      `--user-data-dir=${profileDir}`,
+      `--user-agent=${STANDARD_CHROME_UA}`,
+      '--window-size=1280,800',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-blink-features=AutomationControlled',
+      '--disable-dev-shm-usage',
+      '--disable-gpu',
+      '--disable-background-networking',
+      '--disable-extensions',
+      '--mute-audio',
+      'about:blank',
+    ];
+    if (process.platform === 'linux') {
+      browserArgs.push('--no-sandbox', '--disable-setuid-sandbox');
+    }
+
+    const proc = spawn(exe, browserArgs, {
+      stdio: 'ignore',
+      shell: false,
+    });
 
     entry.proc = proc;
+    let spawnError = null;
+    proc.on('error', (err) => {
+      spawnError = err;
+      if (activeContainers.get(key) === entry) {
+        activeContainers.delete(key);
+      }
+    });
     proc.on('exit', () => {
       if (activeContainers.get(key) === entry) {
         activeContainers.delete(key);
       }
     });
 
+    if (spawnError) throw spawnError;
     await waitForCdpReady(port);
+    if (spawnError) throw spawnError;
     entry.startingPromise = null;
   })();
 
@@ -163,12 +188,12 @@ export async function stopContainerProcess(rawKey) {
   try {
     if (entry.proc && entry.proc.exitCode === null) {
       await new Promise((resolve) => {
-        const timer = setTimeout(resolve, 1500);
+        const timer = setTimeout(resolve, 2500);
         entry.proc.once('exit', () => {
           clearTimeout(timer);
           resolve();
         });
-        entry.proc.kill();
+        entry.proc.kill('SIGTERM');
       });
     }
   } catch {
@@ -191,14 +216,18 @@ export async function attachLiveTabWebSocket(
   let currentWidth = Math.max(360, Math.min(2560, Math.round(Number(initialWidth) || 1280)));
   let currentHeight = Math.max(300, Math.min(1600, Math.round(Number(initialHeight) || 800)));
 
-  clientWs.on('close', () => {
+  const closeHandler = () => {
     closed = true;
     try {
+      if (cdpWs && cdpWs.readyState === WebSocket.OPEN) {
+        cdpSend('Page.stopScreencast').catch(() => {});
+      }
       cdpWs?.close();
     } catch {
       // Ignore close error
     }
-  });
+  };
+  clientWs.on('close', closeHandler);
 
   const sendClient = (payload) => {
     if (!closed && clientWs.readyState === WebSocket.OPEN) {
@@ -356,6 +385,17 @@ export async function attachLiveTabWebSocket(
       }
     });
 
+    cdpWs.on('close', () => {
+      if (!closed) {
+        sendClient({ type: 'error', message: 'Browser session disconnected. Click Retry to reconnect.' });
+        try {
+          clientWs.close();
+        } catch {
+          // Ignore close error
+        }
+      }
+    });
+
     await cdpSend('Page.enable');
     await cdpSend('Runtime.enable');
     await cdpSend('Emulation.setUserAgentOverride', { userAgent: STANDARD_CHROME_UA });
@@ -372,16 +412,5 @@ export async function attachLiveTabWebSocket(
   } catch (err) {
     sendClient({ type: 'error', message: err.message || 'Could not start live tab session.' });
     clientWs.close();
-    return;
   }
-
-  clientWs.on('close', () => {
-    closed = true;
-    try {
-      cdpSend('Page.stopScreencast').catch(() => {});
-      cdpWs?.close();
-    } catch {
-      // Ignore close error
-    }
-  });
 }
