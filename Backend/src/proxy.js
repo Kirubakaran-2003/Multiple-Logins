@@ -27,6 +27,31 @@ const BROWSER_HEADERS = {
   'Accept-Language': 'en-US,en;q=0.9',
 };
 
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const SEARCH_CACHE_MAX = 200;
+const SUGGEST_CACHE_TTL_MS = 5 * 60 * 1000;
+const SUGGEST_CACHE_MAX = 300;
+const searchCache = new Map();
+const suggestCache = new Map();
+
+function getCached(map, key, ttlMs) {
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > ttlMs) {
+    map.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function setCached(map, key, value, maxSize) {
+  if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, { value, ts: Date.now() });
+}
+
 export async function safeFetch(rawUrl, options = {}) {
   const {
     safeBrowsing = true,
@@ -34,6 +59,7 @@ export async function safeFetch(rawUrl, options = {}) {
     method = 'GET',
     maxBytes = MAX_RESPONSE_BYTES,
     groupId = null,
+    timeoutMs = FETCH_TIMEOUT_MS,
   } = options;
 
   let currentUrl = rawUrl;
@@ -51,7 +77,7 @@ export async function safeFetch(rawUrl, options = {}) {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     let response;
     try {
@@ -548,6 +574,7 @@ async function fetchWeatherCard(query) {
   try {
     const res = await safeFetch(`https://wttr.in/${encodeURIComponent(city)}?format=j1`, {
       safeBrowsing: false,
+      timeoutMs: 2500,
     });
     const data = JSON.parse(res.buffer.toString('utf8'));
     const cur = data.current_condition?.[0];
@@ -575,7 +602,7 @@ async function fetchDictionaryCard(query) {
   try {
     const res = await safeFetch(
       `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(m[1])}`,
-      { safeBrowsing: false }
+      { safeBrowsing: false, timeoutMs: 2500 }
     );
     const arr = JSON.parse(res.buffer.toString('utf8'));
     const entry = arr?.[0];
@@ -599,7 +626,7 @@ async function fetchWikiKnowledgePanel(query) {
   try {
     const openRes = await safeFetch(
       `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(query)}&limit=1&namespace=0&format=json`,
-      { safeBrowsing: false }
+      { safeBrowsing: false, timeoutMs: 2500 }
     );
     const openData = JSON.parse(openRes.buffer.toString('utf8'));
     const bestTitle = openData?.[1]?.[0];
@@ -607,7 +634,7 @@ async function fetchWikiKnowledgePanel(query) {
 
     const sumRes = await safeFetch(
       `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(bestTitle)}`,
-      { safeBrowsing: false }
+      { safeBrowsing: false, timeoutMs: 2500 }
     );
     const sum = JSON.parse(sumRes.buffer.toString('utf8'));
     if (!sum?.extract || sum.type === 'disambiguation') return null;
@@ -627,25 +654,33 @@ async function fetchWikiKnowledgePanel(query) {
 export async function suggestWeb(query) {
   const trimmed = String(query || '').trim();
   if (!trimmed) return [];
+  const cacheKey = trimmed.toLowerCase();
+  const cached = getCached(suggestCache, cacheKey, SUGGEST_CACHE_TTL_MS);
+  if (cached) return cached;
+
   try {
     const res = await safeFetch(
       `https://suggestqueries.google.com/complete/search?client=firefox&q=${encodeURIComponent(trimmed)}`,
-      { safeBrowsing: false }
+      { safeBrowsing: false, timeoutMs: 2500 }
     );
     const data = JSON.parse(res.buffer.toString('utf8'));
     if (Array.isArray(data?.[1])) {
-      return data[1].slice(0, 8).map((s) => String(s));
+      const suggestions = data[1].slice(0, 8).map((s) => String(s));
+      setCached(suggestCache, cacheKey, suggestions, SUGGEST_CACHE_MAX);
+      return suggestions;
     }
   } catch {
     // Fallback to DuckDuckGo autocomplete
     try {
       const ddg = await safeFetch(
         `https://duckduckgo.com/ac/?q=${encodeURIComponent(trimmed)}&type=list`,
-        { safeBrowsing: false }
+        { safeBrowsing: false, timeoutMs: 2500 }
       );
       const list = JSON.parse(ddg.buffer.toString('utf8'));
       if (Array.isArray(list?.[1])) {
-        return list[1].slice(0, 8).map((s) => String(s));
+        const suggestions = list[1].slice(0, 8).map((s) => String(s));
+        setCached(suggestCache, cacheKey, suggestions, SUGGEST_CACHE_MAX);
+        return suggestions;
       }
     } catch {
       return [];
@@ -661,7 +696,7 @@ async function fetchImagesForQuery(query, limit = 24) {
   try {
     const pageRes = await safeFetch(
       `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`,
-      { safeBrowsing: false }
+      { safeBrowsing: false, timeoutMs: 4500 }
     );
     const pageHtml = pageRes.buffer.toString('utf8');
     const vqdMatch = pageHtml.match(/vqd=["']?([^"'&]+)["']?/);
@@ -673,6 +708,7 @@ async function fetchImagesForQuery(query, limit = 24) {
             ...BROWSER_HEADERS,
             Referer: 'https://duckduckgo.com/',
           },
+          signal: AbortSignal.timeout(4500),
         }
       );
       if (ijsRes.ok) {
@@ -700,7 +736,7 @@ async function fetchImagesForQuery(query, limit = 24) {
     try {
       const imgRes = await safeFetch(
         `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC3&cc=IN&first=1`,
-        { safeBrowsing: false }
+        { safeBrowsing: false, timeoutMs: 4500 }
       );
       const $ = cheerio.load(imgRes.buffer.toString('utf8'));
       $('a.iusc').each((_, el) => {
@@ -736,6 +772,165 @@ function isLikelyOffLanguageSpam(query, title = '', snippet = '') {
   return /[\u4e00-\u9fff\u3040-\u30ff]/.test(combined);
 }
 
+const QUICK_OFFICIAL_SITES = {
+  youtube: {
+    title: 'YouTube',
+    url: 'https://www.youtube.com/',
+    snippet: 'Enjoy the videos and music you love, upload original content, and share it all on YouTube.',
+  },
+  'whatsapp': {
+    title: 'WhatsApp Web',
+    url: 'https://web.whatsapp.com/',
+    snippet: 'Quickly send and receive WhatsApp messages right from your computer.',
+  },
+  'whatsapp web': {
+    title: 'WhatsApp Web',
+    url: 'https://web.whatsapp.com/',
+    snippet: 'Quickly send and receive WhatsApp messages right from your computer.',
+  },
+  instagram: {
+    title: 'Instagram',
+    url: 'https://www.instagram.com/',
+    snippet: 'Create an account or log in to Instagram to share photos, reels, and stories.',
+  },
+  facebook: {
+    title: 'Facebook',
+    url: 'https://www.facebook.com/',
+    snippet: 'Log into Facebook to connect with friends, family, and communities.',
+  },
+  gmail: {
+    title: 'Gmail',
+    url: 'https://mail.google.com/',
+    snippet: 'Fast, secure email by Google.',
+  },
+  google: {
+    title: 'Google',
+    url: 'https://www.google.com/',
+    snippet: 'Search the world\'s information, including webpages, images, videos and more.',
+  },
+  github: {
+    title: 'GitHub',
+    url: 'https://github.com/',
+    snippet: 'Build, ship, and maintain software with GitHub.',
+  },
+  twitter: {
+    title: 'X (formerly Twitter)',
+    url: 'https://x.com/',
+    snippet: 'See what is happening in the world right now.',
+  },
+  x: {
+    title: 'X (formerly Twitter)',
+    url: 'https://x.com/',
+    snippet: 'See what is happening in the world right now.',
+  },
+  amazon: {
+    title: 'Amazon India',
+    url: 'https://www.amazon.in/',
+    snippet: 'Online shopping in India for electronics, books, fashion, and more.',
+  },
+  flipkart: {
+    title: 'Flipkart',
+    url: 'https://www.flipkart.com/',
+    snippet: 'Online shopping site for mobiles, electronics, furniture, fashion, and groceries.',
+  },
+  netflix: {
+    title: 'Netflix',
+    url: 'https://www.netflix.com/',
+    snippet: 'Watch TV shows and movies online.',
+  },
+  linkedin: {
+    title: 'LinkedIn',
+    url: 'https://www.linkedin.com/',
+    snippet: 'Manage your professional identity and build your network.',
+  },
+  spotify: {
+    title: 'Spotify',
+    url: 'https://open.spotify.com/',
+    snippet: 'Listen to millions of songs and podcasts on Spotify.',
+  },
+  reddit: {
+    title: 'Reddit',
+    url: 'https://www.reddit.com/',
+    snippet: 'Dive into communities, discussions, and news.',
+  },
+  wikipedia: {
+    title: 'Wikipedia',
+    url: 'https://en.wikipedia.org/wiki/Main_Page',
+    snippet: 'The free encyclopedia that anyone can edit.',
+  },
+  chatgpt: {
+    title: 'ChatGPT',
+    url: 'https://chatgpt.com/',
+    snippet: 'AI assistant by OpenAI for writing, coding, and answers.',
+  },
+};
+
+function canonicalResultKey(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    let pathname = u.pathname.replace(/\/+$/, '') || '/';
+    // Strip locale-only query params like ?gl=IN or ?hl=en so duplicates collapse cleanly
+    const params = new URLSearchParams(u.search);
+    for (const k of ['gl', 'hl', 'setlang', 'cc', 'utm_source', 'utm_medium', 'utm_campaign', 'ref']) {
+      params.delete(k);
+    }
+    const qs = params.toString();
+    return `${host}${pathname}${qs ? `?${qs}` : ''}`;
+  } catch {
+    return String(rawUrl || '').toLowerCase();
+  }
+}
+
+function matchesQueryRelevance(query, title = '', url = '', snippet = '') {
+  const tokens = String(query || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2 && !['the', 'and', 'for', 'with', 'how', 'what', 'who', 'in', 'on', 'to', 'of', 'is', 'at', 'by'].includes(t));
+  if (tokens.length === 0) return true;
+  const hay = `${title} ${url} ${snippet}`.toLowerCase();
+  return tokens.some((tok) => hay.includes(tok));
+}
+
+function rankResultsForQuery(query, results) {
+  const q = String(query || '').trim().toLowerCase();
+  const tokens = q.split(/\s+/).filter((t) => t.length >= 2);
+  const scored = results.map((item, idx) => {
+    let score = Math.max(0, 30 - idx * 1.5);
+    const title = (item.title || '').toLowerCase();
+    const snippet = (item.snippet || '').toLowerCase();
+    let host = '';
+    let pathname = '/';
+    try {
+      const u = new URL(item.url);
+      host = u.hostname.toLowerCase().replace(/^www\./, '');
+      pathname = u.pathname;
+    } catch {
+      // ignore
+    }
+
+    const baseDomain = host.split('.')[0] || '';
+    if (baseDomain === q.replace(/\s+/g, '') || host === q) {
+      score += pathname === '/' ? 120 : 60;
+    } else if (tokens.length === 1 && baseDomain.includes(tokens[0])) {
+      score += pathname === '/' ? 50 : 25;
+    }
+    if (title === q) score += 80;
+    else if (title.startsWith(q)) score += 30;
+    else if (title.includes(q)) score += 18;
+
+    for (const tok of tokens) {
+      if (host.includes(tok)) score += 12;
+      if (title.includes(tok)) score += 8;
+      if (snippet.includes(tok)) score += 3;
+    }
+    return { item, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((s) => s.item);
+}
+
 export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1 } = {}) {
   const trimmed = String(query || '').trim();
   const safePage = Math.max(1, Math.min(10, Number(page) || 1));
@@ -758,9 +953,17 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
     };
   }
 
+  const cacheKey = `${type}|${safePage}|${trimmed.toLowerCase()}`;
+  const cached = getCached(searchCache, cacheKey, SEARCH_CACHE_TTL_MS);
+  if (cached) {
+    return { ...cached, engine };
+  }
+
   if (type === 'images') {
     const images = await fetchImagesForQuery(trimmed, 28);
-    return { query: trimmed, engine, type, page: safePage, images, results: [], news: [] };
+    const payload = { query: trimmed, engine, type, page: safePage, images, results: [], news: [] };
+    if (images.length > 0) setCached(searchCache, cacheKey, payload, SEARCH_CACHE_MAX);
+    return payload;
   }
 
   if (type === 'news') {
@@ -768,7 +971,7 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
     try {
       const newsRes = await safeFetch(
         `https://www.bing.com/news/search?q=${encodeURIComponent(trimmed)}&cc=IN&setlang=en`,
-        { safeBrowsing: false }
+        { safeBrowsing: false, timeoutMs: 4500 }
       );
       const $ = cheerio.load(newsRes.buffer.toString('utf8'));
       $('.news-card, .newsitem').each((_, el) => {
@@ -785,18 +988,29 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
     } catch {
       // Ignore news errors
     }
-    return { query: trimmed, engine, type, page: safePage, news, results: [], images: [] };
+    const payload = { query: trimmed, engine, type, page: safePage, news, results: [], images: [] };
+    if (news.length > 0) setCached(searchCache, cacheKey, payload, SEARCH_CACHE_MAX);
+    return payload;
   }
 
-  // 'all' tab: run DDG HTML + Bing + instant enrichments in parallel for maximum accuracy & speed!
+  // 'all' tab: fast bounded parallel fetch with deduplication & intent ranking
   const calculator = tryEvaluateMath(trimmed);
   const hasImageIntent =
     safePage === 1 &&
     /\b(image|images|photo|photos|pic|pics|wallpaper|wallpapers|dp|logo|drawing)\b/i.test(trimmed);
   const offset = (safePage - 1) * 10 + 1;
   const results = [];
+  const seenKeys = new Set();
   const relatedSearches = [];
   let instantAnswer = null;
+
+  const pushUniqueResult = (item) => {
+    const key = canonicalResultKey(item.url);
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
+    results.push(item);
+    return true;
+  };
 
   const [
     ddgHtmlOutcome,
@@ -810,16 +1024,17 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
     safePage === 1
       ? safeFetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(trimmed)}`, {
           safeBrowsing: false,
+          timeoutMs: 4500,
         })
       : Promise.resolve(null),
     safeFetch(
       `https://www.bing.com/search?q=${encodeURIComponent(trimmed)}&first=${offset}&cc=IN&setlang=en`,
-      { safeBrowsing: false }
+      { safeBrowsing: false, timeoutMs: 4500 }
     ),
     safePage === 1
       ? safeFetch(
           `https://api.duckduckgo.com/?q=${encodeURIComponent(trimmed)}&format=json&no_html=1&skip_disambig=1`,
-          { safeBrowsing: false }
+          { safeBrowsing: false, timeoutMs: 2500 }
         )
       : Promise.resolve(null),
     safePage === 1 && /weather/i.test(trimmed) ? fetchWeatherCard(trimmed) : Promise.resolve(null),
@@ -850,15 +1065,13 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
       if (title && href.startsWith('http') && !isLikelyOffLanguageSpam(trimmed, title, snippet)) {
         try {
           const parsed = new URL(href);
-          if (!results.some((r) => r.url === href)) {
-            results.push({
-              title,
-              url: href,
-              displayUrl: `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`,
-              snippet: snippet || `Visit ${parsed.hostname}`,
-              favicon: `${parsed.origin}/favicon.ico`,
-            });
-          }
+          pushUniqueResult({
+            title,
+            url: href,
+            displayUrl: `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`,
+            snippet: snippet || `Visit ${parsed.hostname}`,
+            favicon: `${parsed.origin}/favicon.ico`,
+          });
         } catch {
           // Skip invalid URL
         }
@@ -866,8 +1079,56 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
     });
   }
 
-  // 2. Merge Bing organic results (and related searches)
-  if (bingOutcome.status === 'fulfilled' && bingOutcome.value?.buffer) {
+  // 1b. If DDG HTML returned too few results (e.g. rate-limit / challenge), fall back to DDG Lite
+  if (safePage === 1 && results.length < 3) {
+    try {
+      const liteRes = await safeFetch(
+        `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(trimmed)}`,
+        { safeBrowsing: false, timeoutMs: 4000 }
+      );
+      if (liteRes?.buffer) {
+        const $ = cheerio.load(liteRes.buffer.toString('utf8'));
+        const links = $('a.result-link');
+        const snippets = $('td.result-snippet');
+        links.each((idx, el) => {
+          if (results.length >= 10) return;
+          const title = $(el).text().trim();
+          let href = $(el).attr('href') || '';
+          const snippet = $(snippets[idx]).text().trim();
+          if (href.includes('uddg=')) {
+            try {
+              const parsed = new URL(href, 'https://lite.duckduckgo.com');
+              href = parsed.searchParams.get('uddg') || href;
+            } catch {
+              // Keep original href
+            }
+          }
+          if (title && href.startsWith('http') && !isLikelyOffLanguageSpam(trimmed, title, snippet)) {
+            try {
+              const parsed = new URL(href);
+              pushUniqueResult({
+                title,
+                url: href,
+                displayUrl: `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`,
+                snippet: snippet || `Visit ${parsed.hostname}`,
+                favicon: `${parsed.origin}/favicon.ico`,
+              });
+            } catch {
+              // Skip invalid URL
+            }
+          }
+        });
+      }
+    } catch {
+      // Ignore DDG Lite fallback errors
+    }
+  }
+
+  const ddgCountBeforeBing = results.length;
+
+  // 2. Only merge Bing organic results if DuckDuckGo returned fewer than 6 results,
+  //    AND strictly verify query-token relevance to block poisoned Bing anti-bot pages.
+  if (ddgCountBeforeBing < 6 && bingOutcome.status === 'fulfilled' && bingOutcome.value?.buffer) {
     const $ = cheerio.load(bingOutcome.value.buffer.toString('utf8'));
     $('li.b_algo').each((_, el) => {
       if (results.length >= 12) return;
@@ -879,31 +1140,63 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
       if (
         title &&
         (href.startsWith('http://') || href.startsWith('https://')) &&
-        !isLikelyOffLanguageSpam(trimmed, title, snippet)
+        !isLikelyOffLanguageSpam(trimmed, title, snippet) &&
+        matchesQueryRelevance(trimmed, title, href, snippet)
       ) {
         try {
           const parsed = new URL(href);
-          if (!results.some((r) => r.url === href)) {
-            results.push({
-              title,
-              url: href,
-              displayUrl: `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`,
-              snippet: snippet || `Visit ${parsed.hostname}`,
-              favicon: `${parsed.origin}/favicon.ico`,
-            });
-          }
+          pushUniqueResult({
+            title,
+            url: href,
+            displayUrl: `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`,
+            snippet: snippet || `Visit ${parsed.hostname}`,
+            favicon: `${parsed.origin}/favicon.ico`,
+          });
         } catch {
           // Skip invalid URL
         }
       }
     });
+  }
 
+  // Extract related searches from Bing only if relevant
+  if (bingOutcome.status === 'fulfilled' && bingOutcome.value?.buffer) {
+    const $ = cheerio.load(bingOutcome.value.buffer.toString('utf8'));
     $('.b_rs a, .b_rich a').each((_, el) => {
       const txt = $(el).text().trim();
-      if (txt && txt.length < 60 && relatedSearches.length < 8 && !relatedSearches.includes(txt)) {
+      if (
+        txt &&
+        txt.length < 60 &&
+        relatedSearches.length < 8 &&
+        !relatedSearches.includes(txt) &&
+        matchesQueryRelevance(trimmed, txt, '', '')
+      ) {
         relatedSearches.push(txt);
       }
     });
+  }
+
+  // 3. Ensure exact official site appears FIRST for well-known navigation queries (e.g. "youtube")
+  if (safePage === 1) {
+    const official = QUICK_OFFICIAL_SITES[trimmed.toLowerCase()];
+    if (official) {
+      const officialKey = canonicalResultKey(official.url);
+      const existingIdx = results.findIndex((r) => canonicalResultKey(r.url) === officialKey);
+      const parsed = new URL(official.url);
+      const cleanOfficial = {
+        title: official.title,
+        url: official.url,
+        displayUrl: `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`,
+        snippet: official.snippet,
+        favicon: `${parsed.origin}/favicon.ico`,
+      };
+      if (existingIdx >= 0) {
+        results[existingIdx] = cleanOfficial;
+      } else {
+        seenKeys.add(officialKey);
+        results.unshift(cleanOfficial);
+      }
+    }
   }
 
   if (ddgIaOutcome.status === 'fulfilled' && ddgIaOutcome.value?.buffer) {
@@ -926,7 +1219,7 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
     try {
       const wikiRes = await safeFetch(
         `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(trimmed)}&limit=6&namespace=0&format=json`,
-        { safeBrowsing: false }
+        { safeBrowsing: false, timeoutMs: 3000 }
       );
       const wikiData = JSON.parse(wikiRes.buffer.toString('utf8'));
       const titles = wikiData[1] || [];
@@ -934,8 +1227,8 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
       const urls = wikiData[3] || [];
       for (let i = 0; i < titles.length; i += 1) {
         const u = urls[i];
-        if (u && !results.some((r) => r.url === u)) {
-          results.push({
+        if (u) {
+          pushUniqueResult({
             title: `${titles[i]} - Wikipedia`,
             url: u,
             displayUrl: u.replace(/^https?:\/\//, ''),
@@ -949,7 +1242,9 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
     }
   }
 
-  return {
+  const rankedResults = rankResultsForQuery(trimmed, results);
+
+  const payload = {
     query: trimmed,
     engine,
     type,
@@ -960,9 +1255,14 @@ export async function searchWeb(query, engine = 'bing', { type = 'all', page = 1
     knowledgePanel: wikiPanelOutcome.status === 'fulfilled' ? wikiPanelOutcome.value : null,
     instantAnswer,
     previewImages: previewImagesOutcome.status === 'fulfilled' ? previewImagesOutcome.value : [],
-    results,
+    results: rankedResults,
     images: [],
     news: [],
     relatedSearches,
   };
+
+  if (rankedResults.length > 0) {
+    setCached(searchCache, cacheKey, payload, SEARCH_CACHE_MAX);
+  }
+  return payload;
 }

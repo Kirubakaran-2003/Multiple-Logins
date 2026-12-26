@@ -1074,6 +1074,55 @@ export default function App() {
       );
     }
 
+    if (!liveContainersSupported && !isWhatsAppUrl(tab.url) && shouldUseLiveSession(tab.url, tab.groupId)) {
+      let hostLabel = tab.url;
+      try {
+        hostLabel = new URL(tab.url).hostname.replace(/^www\./, '');
+      } catch {
+        // Keep raw URL
+      }
+      return (
+        <div className="internal-page">
+          <div className="container-hero">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
+              <div
+                style={{
+                  width: 48,
+                  height: 48,
+                  borderRadius: 14,
+                  background: 'rgba(26, 115, 232, 0.12)',
+                  color: 'var(--accent)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Globe size={24} />
+              </div>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 20 }}>{hostLabel}</h2>
+                <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                  Direct launch required in serverless mode
+                </div>
+              </div>
+            </div>
+            <p style={{ fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.6, marginBottom: 18 }}>
+              <strong>{hostLabel}</strong> cannot run properly inside a proxied iframe in cloud
+              serverless mode. Open it directly in a new browser tab, or connect the Render/local
+              Chromium backend for full in-tab browsing.
+            </p>
+            <button
+              type="button"
+              className="pill-btn primary"
+              onClick={() => window.open(tab.url, '_blank', 'noopener,noreferrer')}
+            >
+              <ExternalLink size={15} /> Open {hostLabel}
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <iframe
         key={`${tab.id}-${tab.reloadNonce}-${tab.groupId || 'none'}`}
