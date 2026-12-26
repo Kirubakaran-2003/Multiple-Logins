@@ -52,6 +52,81 @@ function setCached(map, key, value, maxSize) {
   map.set(key, { value, ts: Date.now() });
 }
 
+const UNPROXYABLE_SPA_SUFFIXES = [
+  'youtube.com',
+  'youtu.be',
+  'whatsapp.com',
+  'google.com',
+  'google.co.in',
+  'instagram.com',
+  'facebook.com',
+  'x.com',
+  'twitter.com',
+  'linkedin.com',
+  'netflix.com',
+  'spotify.com',
+  'amazon.in',
+  'amazon.com',
+  'flipkart.com',
+  'chatgpt.com',
+];
+
+export function isUnproxyableSpaUrl(rawUrl = '') {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return UNPROXYABLE_SPA_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`));
+  } catch {
+    return false;
+  }
+}
+
+export function renderDirectLaunchHtml(rawUrl = '') {
+  let hostLabel = 'this site';
+  let safeUrl = 'https://www.google.com/';
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      safeUrl = parsed.toString();
+      hostLabel = parsed.hostname.replace(/^www\./, '');
+    }
+  } catch {
+    // Keep defaults
+  }
+  const esc = (s) =>
+    String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${esc(hostLabel)}</title>
+<style>
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:#f4f6fb; color:#1f2937; display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px; box-sizing:border-box; }
+  .card { max-width:520px; width:100%; background:#fff; border:1px solid #e5e7eb; border-radius:18px; padding:28px; box-shadow:0 8px 30px rgba(0,0,0,0.06); }
+  h1 { margin:0 0 8px; font-size:22px; }
+  p { margin:0 0 20px; font-size:14px; line-height:1.6; color:#4b5563; }
+  .url { font-size:12px; color:#6b7280; word-break:break-all; margin-bottom:16px; }
+  a.btn { display:inline-flex; align-items:center; gap:8px; padding:10px 18px; border-radius:999px; background:#1a73e8; color:#fff; text-decoration:none; font-weight:600; font-size:14px; }
+  a.btn:hover { background:#1557b0; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>${esc(hostLabel)}</h1>
+    <div class="url">${esc(safeUrl)}</div>
+    <p>This website blocks proxied iframe embedding and requires a full Chromium browser session to load properly. Click below to open it directly in a new tab.</p>
+    <a class="btn" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Open ${esc(hostLabel)} &nearr;</a>
+  </div>
+  <script>
+    try { window.parent.postMessage({ type: 'ML_META', url: ${JSON.stringify(safeUrl)}, title: ${JSON.stringify(hostLabel)} }, '*'); } catch (e) {}
+  </script>
+</body>
+</html>`;
+}
+
 export async function safeFetch(rawUrl, options = {}) {
   const {
     safeBrowsing = true,

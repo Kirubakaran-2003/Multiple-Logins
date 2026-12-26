@@ -5,6 +5,7 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import {
   attachLiveTabWebSocket,
+  getCdpStats,
   stopAllContainers,
   stopContainerProcess,
 } from './cdpBridge.js';
@@ -16,7 +17,9 @@ import {
 } from './containers.js';
 import {
   inspectPage,
+  isUnproxyableSpaUrl,
   renderBlockedErrorHtml,
+  renderDirectLaunchHtml,
   rewriteHtmlForBrowser,
   safeFetch,
   searchWeb,
@@ -162,11 +165,28 @@ app.get('/', (req, res) => {
   });
 });
 
+const MEMORY_WARN_MB = Number(process.env.MEMORY_WARN_MB || 380);
+const MEMORY_LOG_INTERVAL_MS = 5 * 60_000;
+const MEMORY_CHECK_INTERVAL_MS = 60_000;
+
+function getMemorySummary() {
+  const mem = process.memoryUsage();
+  const toMB = (bytes) => Math.round((bytes / 1024 / 1024) * 10) / 10;
+  return {
+    rssMB: toMB(mem.rss),
+    heapUsedMB: toMB(mem.heapUsed),
+    heapTotalMB: toMB(mem.heapTotal),
+    externalMB: toMB(mem.external),
+    ...getCdpStats(),
+  };
+}
+
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     service: 'Multiple Logins Backend',
     liveContainersSupported: isLiveContainersSupported(),
+    memory: getMemorySummary(),
     timestamp: Date.now(),
   });
 });
@@ -790,6 +810,12 @@ app.get('/api/proxy', async (req, res) => {
     );
   }
 
+  if (isUnproxyableSpaUrl(targetUrl)) {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('X-Proxied-URL', targetUrl);
+    return res.send(renderDirectLaunchHtml(targetUrl));
+  }
+
   let safeBrowsing = true;
   let blockTrackers = true;
   let httpsOnly = false;
@@ -907,9 +933,37 @@ server.on('upgrade', async (req, socket, head) => {
 });
 
 if (!process.env.VERCEL) {
+  let lastRoutineLogAt = 0;
+  const memoryTimer = setInterval(() => {
+    const info = getMemorySummary();
+    const now = Date.now();
+    if (info.rssMB >= MEMORY_WARN_MB) {
+      console.warn(
+        `[memory][warn] High memory usage: rss=${info.rssMB}MB heap=${info.heapUsedMB}/${info.heapTotalMB}MB containers=${info.activeContainers}/${info.maxContainers} ws=${info.activeWebSockets}`
+      );
+      lastRoutineLogAt = now;
+    } else if (now - lastRoutineLogAt >= MEMORY_LOG_INTERVAL_MS) {
+      console.log(
+        `[memory] rss=${info.rssMB}MB heap=${info.heapUsedMB}/${info.heapTotalMB}MB containers=${info.activeContainers}/${info.maxContainers} ws=${info.activeWebSockets}`
+      );
+      lastRoutineLogAt = now;
+    }
+  }, MEMORY_CHECK_INTERVAL_MS);
+  memoryTimer.unref?.();
+
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearInterval(memoryTimer);
     await stopAllContainers();
-    process.exit(0);
+    try {
+      wss.close();
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 4000).unref?.();
+    } catch {
+      process.exit(0);
+    }
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

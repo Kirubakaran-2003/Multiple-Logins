@@ -198,7 +198,7 @@ export function verifySessionToken(token) {
   }
 }
 
-export function createRateLimiter({ windowMs = 60_000, max = 180 } = {}) {
+export function createRateLimiter({ windowMs = 60_000, max = 180, maxEntries = 2000 } = {}) {
   const hits = new Map();
 
   // Periodic cleanup every minute
@@ -215,6 +215,10 @@ export function createRateLimiter({ windowMs = 60_000, max = 180 } = {}) {
     const now = Date.now();
     let entry = hits.get(ip);
     if (!entry || entry.resetAt <= now) {
+      if (hits.size >= maxEntries) {
+        const oldestKey = hits.keys().next().value;
+        if (oldestKey !== undefined) hits.delete(oldestKey);
+      }
       entry = { count: 0, resetAt: now + windowMs };
       hits.set(ip, entry);
     }

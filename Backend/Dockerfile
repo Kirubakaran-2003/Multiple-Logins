@@ -5,7 +5,14 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     DATA_DIR=/data \
     CHROME_PATH=/usr/bin/chromium \
-    CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
+    CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium \
+    NODE_OPTIONS=--max-old-space-size=160 \
+    MAX_CONCURRENT_CONTAINERS=1 \
+    CONTAINER_IDLE_TIMEOUT_MS=90000 \
+    CHROME_JS_MAX_OLD_SPACE_MB=192 \
+    SCREENCAST_QUALITY=72 \
+    SCREENCAST_EVERY_NTH=2 \
+    MEMORY_WARN_MB=380
 
 # Install Chromium and required Linux runtime libraries + fonts for headless CDP rendering
 RUN apt-get update && apt-get install -y --no-install-recommends \
